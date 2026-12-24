@@ -22,8 +22,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.apache.hc.core5.http.NoHttpResponseException;
 import org.codelibs.fess.embedding.AbstractEmbeddingClient;
 import org.codelibs.fess.embedding.EmbeddingException;
+import org.codelibs.fess.embedding.RetryableEmbeddingException;
 import org.codelibs.fess.multimodal.MultiModalConstants;
 import org.codelibs.fess.multimodal.UnitWebappTestCase;
 import org.codelibs.fess.multimodal.client.CasProtocol;
@@ -331,10 +333,76 @@ public class ClipEmbeddingClientTest extends UnitWebappTestCase {
                 } catch (final EmbeddingException e) {
                     assertTrue("message should mention expected dimension", e.getMessage().contains("expected=3"));
                     assertTrue("message should mention actual dimension", e.getMessage().contains("actual=2"));
+                    assertFalse("a mismatch stays a document failure", e instanceof RetryableEmbeddingException);
                 }
             } finally {
                 tearDownMockConfig();
             }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    // ---- failure classification: what the chunk job must leave pending ----
+
+    @Test
+    public void test_embedDocuments_providerStatusIsRetryable() throws Exception {
+        for (final int status : new int[] { 401, 403, 404, 429, 500, 502, 503, 504 }) {
+            assertTrue("HTTP " + status + " must leave the document pending",
+                    embedFailure(status, "{}") instanceof RetryableEmbeddingException);
+        }
+    }
+
+    @Test
+    public void test_embedDocuments_rejectedInputIsDocumentFailure() throws Exception {
+        for (final int status : new int[] { 400, 413, 422 }) {
+            assertFalse("HTTP " + status + " stays a document failure", embedFailure(status, "{}") instanceof RetryableEmbeddingException);
+        }
+    }
+
+    /** Jackson's parse errors are IOExceptions, so they must not be taken for a transport failure. */
+    @Test
+    public void test_embedDocuments_unusableAnswerIsDocumentFailure() throws Exception {
+        for (final String body : new String[] { "<html></html>", "{\"data\":[]}" }) {
+            assertFalse("stays a document failure: " + body, embedFailure(200, body) instanceof RetryableEmbeddingException);
+        }
+    }
+
+    @Test
+    public void test_embedDocuments_closedWithoutResponseIsRetryable() throws Exception {
+        final EmbeddingException e = embedFailure(-1, "");
+        assertTrue("must leave the document pending", e instanceof RetryableEmbeddingException);
+        assertTrue("unexpected cause: " + e.getCause(), e.getCause() instanceof NoHttpResponseException);
+    }
+
+    /**
+     * Embeds one text against a stub that answers with {@code status} and {@code body}, or closes
+     * the connection without answering when {@code status} is negative.
+     */
+    private EmbeddingException embedFailure(final int status, final String body) throws Exception {
+        final HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            server.createContext(CasProtocol.POST_PATH, exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                if (status >= 0) {
+                    final byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(status, bytes.length);
+                    exchange.getResponseBody().write(bytes);
+                }
+                exchange.close();
+            });
+            server.start();
+
+            setUpMockConfig("http://127.0.0.1:" + server.getAddress().getPort(), 3);
+            try {
+                new ClipEmbeddingClient().embedDocuments(List.of("running dogs"));
+            } catch (final EmbeddingException e) {
+                return e;
+            } finally {
+                tearDownMockConfig();
+            }
+            fail("EmbeddingException is expected.");
+            return null;
         } finally {
             server.stop(0);
         }
