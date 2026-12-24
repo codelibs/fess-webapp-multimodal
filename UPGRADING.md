@@ -2,6 +2,10 @@
 
 Notes for moving an existing deployment of the Fess Multimodal Search Plugin to a newer version. For a fresh install, see [README.md](README.md).
 
+## Upgrading to Fess 15.11
+
+Fess 15.11 removed `content_chunker.search.enabled` and ignores it. Set `rank.fusion.mode` in `fess_config.properties` instead (with Docker, `-Dfess.config.rank.fusion.mode=hybrid` in `FESS_JAVA_OPTS`), and restart Fess. The default is `keyword`, so until the mode is set, searches are keyword-only and this plugin's searcher takes no part.
+
 ## Migrating from older `fess.multimodal.*` / `clip.*` keys
 
 Every system property this plugin used before Fess 15.8 core-embedding support has been replaced or removed. There is no compatibility shim -- update `system.properties` (or your `-Dfess.system.*` arguments) to the new keys.
