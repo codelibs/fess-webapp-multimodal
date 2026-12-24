@@ -93,16 +93,15 @@ The CLIP API is available at `http://localhost:51000` by default.
 
 ### 2. Configure Fess
 
-All settings below are read from the **`content_chunker.*`** system-property channel: `conf/system.properties`, or a `-Dfess.system.<key>=<value>` JVM argument. They are **not** `fess_config.properties` keys, so setting them there has no effect. Because this channel is the mutable `systemProperties` component, most of these are picked up live (no restart) -- the one exception noted below is startup-only.
+The **`content_chunker.*`** settings below are read from the system-property channel: `conf/system.properties`, or a `-Dfess.system.<key>=<value>` JVM argument. They are **not** `fess_config.properties` keys, so setting them there has no effect. Because this channel is the mutable `systemProperties` component, these are picked up live (no restart).
+
+Whether the semantic searcher takes part in a search is set separately, with `rank.fusion.mode` in `fess_config.properties` (Fess 15.11), and is startup-only (see below).
 
 ```properties
 # Required
 content_chunker.enabled=true
 content_chunker.embedding.name=clip
 content_chunker.embedding.dimension=512
-
-# Required to activate the semantic searcher, and startup-only (see note below)
-content_chunker.search.enabled=true
 
 # CLIP server connection (defaults shown)
 content_chunker.embedding.clip.api.url=http://localhost:51000
@@ -116,12 +115,19 @@ content_chunker.embedding.clip.image.format=png
 content_chunker.search.min_score=0.12
 ```
 
-**Every one of the first four is required, and failure is not graceful for two of them:**
+In `fess_config.properties` (with Docker, `-Dfess.config.rank.fusion.mode=hybrid` in `FESS_JAVA_OPTS`):
+
+```properties
+# Required to activate the semantic searcher, and startup-only (see note below)
+rank.fusion.mode=hybrid
+```
+
+**The first three settings above and `rank.fusion.mode` are all required, and failure is not graceful for two of them:**
 
 - `content_chunker.enabled=true` -- if this is `false` (the default), core's `EmbeddingClientManager` throws an `EmbeddingException` the moment a search tries to use it. Vector search simply does not work until this is `true`.
 - `content_chunker.embedding.dimension=<N>` -- there is no fallback. If it is unset, non-numeric, or not positive, `AbstractEmbeddingClient.getDimension()` throws. Set it to the dimension your CLIP model actually produces (the default CLIP `ViT-B/32` model used by the bundled `docker/clip_config.yaml` produces 512-dimensional vectors).
 - `content_chunker.embedding.name=clip` -- tells core's `EmbeddingClientManager` to resolve the `clipEmbeddingClient` component (`content_chunker.embedding.name` value + `EmbeddingClient`).
-- `content_chunker.search.enabled=true` -- **this one is startup-only.** It is read once, in `SemanticChunkSearcher`'s (here, `ClipChunkSearcher`'s) `@PostConstruct`, to decide whether to register with the rank fusion processor at all. Flipping it after Fess has started has no effect until Fess restarts.
+- `rank.fusion.mode=hybrid` -- the default is `keyword`, which searches by keyword only and leaves this plugin's searcher out. **A change needs a restart:** the mode is read in `SemanticChunkSearcher`'s (here, `ClipChunkSearcher`'s) `@PostConstruct` to decide whether to register with the rank fusion processor at all. `hybrid` has the search engine fuse the keyword and vector results. `legacy` (deprecated) has Fess fuse them itself, as Fess 15.10 does by default, and `fusion` (experimental, OpenSearch 3.10 or later) fuses with the `fusion` block of the `hybrid` query. Fess 15.10 and earlier have no `rank.fusion.mode` and use `content_chunker.search.enabled=true` instead.
 
 **`content_chunker.search.min_score` is a cosine similarity (0..1), not the raw engine score.** Core converts your configured cosine cutoff to whatever scale the active query mode actually uses -- `(1 + cosine) / 2` for the common `lucene` + `cosinesimil` approximate-KNN combination, or `cosine + 1.0` for the exact (script-score) fallback mode. To convert a threshold tuned under the old `fess.multimodal.min_score` key, see [UPGRADING.md](UPGRADING.md).
 
@@ -129,7 +135,7 @@ content_chunker.search.min_score=0.12
 
 1. **Scheduler** -> run **Config Reloader** (unless you set the properties before first boot).
 2. **Maintenance** -> recreate/reindex the search index so it picks up core's `content_chunk_vector` mapping and, if applicable, the `index.knn` index setting.
-3. Restart Fess if you changed `content_chunker.search.enabled`.
+3. Restart Fess if you changed `rank.fusion.mode`.
 4. Crawl a directory or site containing images (`image/gif`, `image/jpeg`, `image/png`). Text documents are crawled and indexed as usual; only images go through this plugin's embedding path.
 
 ## The Content Chunk Vector Indexer job
@@ -201,7 +207,7 @@ DI wiring (LastaDi) is under `src/main/resources/`:
 ## Troubleshooting
 
 **Vector search returns no semantic results / falls back to keyword-only**
-- Confirm `content_chunker.enabled=true` and `content_chunker.search.enabled=true`, and that Fess was **restarted** after setting the latter.
+- Confirm `content_chunker.enabled=true` and that `rank.fusion.mode` (in `fess_config.properties`) is not `keyword`, the default, and that Fess was **restarted** after setting the latter.
 - Confirm `content_chunker.embedding.dimension` matches your CLIP model's actual output size.
 - Check that the CLIP server is reachable: `curl http://localhost:51000/health` (or whatever `content_chunker.embedding.clip.api.url` points to).
 - Some queries intentionally skip the vector branch -- `sort=` (including a default sort configured in the admin console, which is appended to every query), `allintitle:`/`allinurl:`, a quoted phrase, a boost on the query text, an excluded term, an OR-ed condition, and a facet click with an empty search box. "Facets, labels, and sort" above lists them all with the reason for each. Facets, labels and field conditions such as `filetype:` or `timestamp:[..]` alongside some query text do **not** skip it, and neither do a wildcard, prefix or fuzzy word (`sunse*`, `cat?`, `cat~`), which is embedded as typed.
