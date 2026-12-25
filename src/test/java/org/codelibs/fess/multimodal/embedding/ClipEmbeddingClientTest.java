@@ -347,7 +347,7 @@ public class ClipEmbeddingClientTest extends UnitWebappTestCase {
 
     @Test
     public void test_embedDocuments_providerStatusIsRetryable() throws Exception {
-        for (final int status : new int[] { 401, 403, 404, 429, 500, 502, 503, 504 }) {
+        for (final int status : new int[] { 401, 402, 403, 404, 429, 500, 502, 503, 504 }) {
             assertTrue("HTTP " + status + " must leave the document pending",
                     embedFailure(status, "{}") instanceof RetryableEmbeddingException);
         }
