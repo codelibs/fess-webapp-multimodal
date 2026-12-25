@@ -15,6 +15,7 @@
  */
 package org.codelibs.fess.multimodal.embedding;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -30,10 +31,12 @@ import org.apache.logging.log4j.Logger;
 import org.codelibs.core.lang.StringUtil;
 import org.codelibs.fess.embedding.AbstractEmbeddingClient;
 import org.codelibs.fess.embedding.EmbeddingException;
+import org.codelibs.fess.embedding.RetryableEmbeddingException;
 import org.codelibs.fess.multimodal.MultiModalConstants;
 import org.codelibs.fess.multimodal.client.CasProtocol;
 import org.codelibs.fess.util.ComponentUtil;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
@@ -153,7 +156,9 @@ public class ClipEmbeddingClient extends AbstractEmbeddingClient {
      *
      * @param text the text to embed
      * @return the embedding vector
-     * @throws EmbeddingException if the call fails or the vector dimension is unexpected
+     * @throws RetryableEmbeddingException if the server could not be reached, did not answer, or
+     *         answered with a status that says nothing about the text
+     * @throws EmbeddingException if the call fails otherwise or the vector dimension is unexpected
      */
     protected float[] embedText(final String text) {
         final String url = getApiUrl() + CasProtocol.POST_PATH;
@@ -163,7 +168,11 @@ public class ClipEmbeddingClient extends AbstractEmbeddingClient {
             try (var response = getHttpClient().execute(httpRequest)) {
                 final int statusCode = response.getCode();
                 if (statusCode < 200 || statusCode >= 300) {
-                    throw new EmbeddingException("CLIP server error: " + statusCode + " " + response.getReasonPhrase());
+                    final String message = "CLIP server error: " + statusCode + " " + response.getReasonPhrase();
+                    if (isProviderFailure(statusCode)) {
+                        throw new RetryableEmbeddingException(message);
+                    }
+                    throw new EmbeddingException(message);
                 }
                 final String responseBody = response.getEntity() != null ? EntityUtils.toString(response.getEntity()) : "";
                 @SuppressWarnings("unchecked")
@@ -178,7 +187,31 @@ public class ClipEmbeddingClient extends AbstractEmbeddingClient {
         } catch (final EmbeddingException e) {
             throw e;
         } catch (final Exception e) {
-            throw new EmbeddingException("Failed to call the CLIP server. url=" + url, e);
+            final String message = "Failed to call the CLIP server. url=" + url;
+            // An I/O failure says nothing about the text, so the chunk job must leave the document
+            // pending. Jackson's parse errors are IOExceptions too, but an unreadable answer stays
+            // a failure of this document.
+            if (e instanceof IOException && !(e instanceof JsonProcessingException)) {
+                throw new RetryableEmbeddingException(message, e);
+            }
+            throw new EmbeddingException(message, e);
         }
+    }
+
+    /**
+     * Whether a status lies with the CLIP server, or what stands in front of it, rather than with
+     * the text: a rejected caller ({@code 401}, {@code 403}), an unknown path ({@code 404}),
+     * throttling ({@code 429}), or a server or gateway failure ({@code 500}, {@code 502},
+     * {@code 503}, {@code 504}). The same text can be embedded later, so it is not a document
+     * failure.
+     *
+     * @param statusCode the HTTP status code.
+     * @return {@code true} when the failure is not about the text.
+     */
+    private static boolean isProviderFailure(final int statusCode) {
+        return switch (statusCode) {
+        case 401, 403, 404, 429, 500, 502, 503, 504 -> true;
+        default -> false;
+        };
     }
 }
