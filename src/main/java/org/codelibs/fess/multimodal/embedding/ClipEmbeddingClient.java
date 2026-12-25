@@ -200,17 +200,17 @@ public class ClipEmbeddingClient extends AbstractEmbeddingClient {
 
     /**
      * Whether a status lies with the CLIP server, or what stands in front of it, rather than with
-     * the text: a rejected caller ({@code 401}, {@code 403}), an unknown path ({@code 404}),
-     * throttling ({@code 429}), or a server or gateway failure ({@code 500}, {@code 502},
-     * {@code 503}, {@code 504}). The same text can be embedded later, so it is not a document
-     * failure.
+     * the text: a rejected caller ({@code 401}, {@code 403}), an empty balance ({@code 402}), an
+     * unknown path ({@code 404}), throttling ({@code 429}), or a server or gateway failure
+     * ({@code 500}, {@code 502}, {@code 503}, {@code 504}). The same text can be embedded later, so
+     * it is not a document failure.
      *
      * @param statusCode the HTTP status code.
      * @return {@code true} when the failure is not about the text.
      */
     private static boolean isProviderFailure(final int statusCode) {
         return switch (statusCode) {
-        case 401, 403, 404, 429, 500, 502, 503, 504 -> true;
+        case 401, 402, 403, 404, 429, 500, 502, 503, 504 -> true;
         default -> false;
         };
     }
